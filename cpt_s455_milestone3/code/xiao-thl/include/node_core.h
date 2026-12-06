@@ -1,18 +1,17 @@
 #pragma once
-// Shared by main_mqtt.cpp and main_udp.cpp: sensors, thresholds, Wi-Fi, deep sleep.
-// Each main file only handles how the data gets sent.
+// Node logic used by main_mqtt_tls.cpp: sensors, thresholds, Wi-Fi, JSON, deep sleep
+// main_mqtt_tls.cpp only handles the TLS/MQTT side of sending the data
 #include <Arduino.h>
 #include "config.h"
 
-constexpr int METRIC_COUNT = 3;// temperature, humidity, light
-
+constexpr int METRIC_COUNT = 3; // temperature, humidity, light
 enum class WakeReason{ Boot, Timer, Button };
 enum class AlertState:uint8_t{ Normal, Low, High };
 
 struct Reading {
-  float temperatureC;// NAN if the SHT31 didn't answer
-  float humidity;// NAN if the SHT31 didn't answer
-  float lux;// NAN if the BH1750 didn't answer
+  float temperatureC;
+  float humidity;
+  float lux;
   bool climateOk;
   bool lightOk;
 };
@@ -20,13 +19,12 @@ struct Reading {
 // One threshold crossing (entering or leaving an alert)
 struct AlertEvent {
   uint8_t metricIndex;
-  const char* metric;// "temp_c", "humidity", "lux"
-  AlertState newState;// High / Low = alert, Normal = back to normal
+  const char* metric; // "temp_c", "humidity", "lux"
+  AlertState newState; // High / Low = alert, Normal = back to normal
   float value;
-  float threshold;// the limit that was crossed
+  float threshold; // the limit that was crossed
 };
 
-// Call once at the start of setup()
 void coreBegin();
 
 WakeReason getWakeReason();
@@ -38,12 +36,11 @@ uint32_t wakeCount();
 Reading takeReading();
 void printReading(const Reading& reading);
 
-// Thresholds: checkThresholds() only reports changes. Call commitAlerts()
-// after they were sent, so a failed send gets retried on the next wake.
+// Thresholds
 int checkThresholds(const Reading& reading, AlertEvent* events, int maxEvents);
 void commitAlerts(const AlertEvent* events, int count);
 
-// 5-minute report schedule
+// report schedule
 bool reportDue();
 void markReported();
 
@@ -51,10 +48,8 @@ void markReported();
 bool connectWiFi();
 void shutdownRadio();
 
-// JSON payloads
+// JSON
 void formatReadingJson(char* out, size_t size, const Reading& reading, WakeReason reason);
 void formatAlertJson(char* out, size_t size, const AlertEvent& alert);
 
-// Deep sleep until the next sample/report or a button press.
-// Never returns: waking from deep sleep restarts the chip at setup().
 WakeReason sleepUntilNextWake();

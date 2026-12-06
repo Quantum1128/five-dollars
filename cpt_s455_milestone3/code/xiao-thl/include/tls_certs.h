@@ -1,8 +1,8 @@
 #pragma once
-// TLS certificates for main_mqtt_tls.cpp. This file is in .gitignore.
+// TLS certificates for main_mqtt_tls.cpp. This file is in .gitignore
 //
-// CA_CERT: the CA that signed the broker's certificate (same one the PIR TLS node uses).
-// The node only connects if the broker presents a certificate signed by this CA.
+// CA_CERT: the CA that signed the broker's certificate (same one the PIR TLS node uses)
+// The node only connects if the broker presents a certificate signed by this CA
 
 const char* CA_CERT = R"EOF(-----BEGIN CERTIFICATE-----
 MIID2TCCAsGgAwIBAgIUOJ8X9RS4TVASQCae5qd1/ObkG2kwDQYJKoZIhvcNAQEL
@@ -28,11 +28,9 @@ s+RKZ/qXPaJr9yvf1Or+rBLeH93L4mnK+AiD9YcJCiVV29DDS1hImWIwlQoZZ0hl
 tdVJ7+IzPWhEFFqpVBYOq5S1ghzs4JyW+BgQHzY=
 -----END CERTIFICATE-----)EOF";
 
-// ---------- Optional: client certificate (mutual TLS) ----------
-// Only needed if the broker has `require_certificate true`. The PIR TLS code defines a
-// client cert/key but never loads them, so it is server-verified TLS only; this matches that.
-// To enable: set to 1 and paste a cert/key issued for THIS node (don't reuse the PIR's).
-#define TLS_USE_CLIENT_CERT 0
+// ---------- Client certificate (mutual TLS) ----------
+// The broker has `require_certificate true`, so this node must present its own cert + key
+// Issued by the same CA for this node (CN=node-01). Loaded in setupTls()
 
 const char* NODE_CERT = R"EOF(-----BEGIN CERTIFICATE-----
 MIIDXjCCAkagAwIBAgIUY0BnLdJvSGL5QkkpobuHakxPhXwwDQYJKoZIhvcNAQEL

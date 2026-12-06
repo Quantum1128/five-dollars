@@ -3,16 +3,8 @@
 // sample every SAMPLE_INTERVAL_S, report every REPORT_INTERVAL_S, 
 // alerts on threshold crossings, button = send now, deep sleep between
 
-// The broker connection is encrypted:
-//   - WiFiClientSecure instead of WiFiClient, MQTT_PORT should be 8883 in secrets.h
-//   - the broker's certificate must be signed by CA_CERT (include/tls_certs.h)
-//   - the clock is set from NTP so certificate dates can be checked
-
-// NTP is only needed once: the ESP32's clock keeps running through deep sleep, so the
-// node re-syncs on first boot, if the clock is ever invalid, and then once a day.
-//
-// Topics are the same as main_mqtt.cpp:
-//   home/xiao-thl/status, home/xiao-thl/data, home/xiao-thl/alert
+// Topics published to:
+// home/xiao-thl/status, home/xiao-thl/data, home/xiao-thl/alert
 
 #include <Arduino.h>
 #include <WiFi.h>
@@ -31,14 +23,14 @@
 #define ALERT_TOPIC BASE_TOPIC "/alert"
 
 // ---------- Time sync ----------
-constexpr time_t VALID_TIME_EPOCH = 1730937600;   // Nov 2024: anything earlier means "clock not set"
-constexpr uint32_t NTP_TIMEOUT_MS = 10000;        // give up and sleep instead of waiting forever
-constexpr time_t NTP_RESYNC_S = 24 * 60 * 60; // correct sleep-timer drift once a day
+constexpr time_t VALID_TIME_EPOCH = 1730937600; // Nov 2024, jake and his gf's anniversary :P
+constexpr uint32_t NTP_TIMEOUT_MS = 10000; // give up and sleep instead of waiting forever
+constexpr time_t NTP_RESYNC_S = 24 * 60 * 60; // correct sleep-timer drift once per day
 
 WiFiClientSecure wifiClient;
 PubSubClient mqttClient(wifiClient);
 
-// survives deep sleep: when the clock was last set from NTP
+// survives deep sleep, set to when the clock was last taken from NTP
 RTC_DATA_ATTR time_t lastTimeSync = 0;
 
 bool clockIsValid() {
@@ -46,10 +38,17 @@ bool clockIsValid() {
 }
 
 bool timeSyncDue() {
-  return !clockIsValid() || time(nullptr) - lastTimeSync > NTP_RESYNC_S;
+  if (!clockIsValid()) {
+    return true;
+  }
+  time_t secondsSinceSync = time(nullptr) - lastTimeSync;
+  if (secondsSinceSync > NTP_RESYNC_S) {
+    return true;
+  }
+  return false;
 }
 
-// Prints the clock as UTC, e.g. "Clock: 2026-12-06 03:12:45 UTC"
+// Prints the clock as UTC
 void printClock(const char* label) {
   time_t now = time(nullptr);
   if (now <= VALID_TIME_EPOCH) {
@@ -63,7 +62,6 @@ void printClock(const char* label) {
   Serial.printf("%s: %s UTC\n", label, text);
 }
 
-// Same as the PIR's TimeProtocolCall(), but with a timeout
 bool syncTime() {
   configTime(0, 0, "pool.ntp.org", "time.nist.gov");
   Serial.print("Waiting for NTP time");
@@ -87,10 +85,6 @@ void setupTls() {
   wifiClient.setCACert(CA_CERT);
   wifiClient.setCertificate(NODE_CERT);
   wifiClient.setPrivateKey(NODE_KEY);
-#if TLS_USE_CLIENT_CERT
-  wifiClient.setCertificate(NODE_CERT);
-  wifiClient.setPrivateKey(NODE_KEY);
-#endif
   Serial.println("TLS: CA cert + client cert/key loaded");
 }
 
@@ -110,15 +104,15 @@ bool connectMqtt() {
   Serial.printf("MQTT connecting to %s:%d as \"%s\" (TLS)\n", MQTT_HOST, MQTT_PORT, NODE_ID);
   for (uint8_t attempt = 1; attempt <= MQTT_ATTEMPTS; attempt++) {
     uint32_t start = millis();
-    // The last four values are:
-    // 1)the topic, 2)quality of service, 3)retained bool, and 4)message the broker sends for the node if it vanishes
+    // The last three values are:
+    // 1: quality of service (QoS)
+    // true: retained bool so other subscrivers see it
+    // offline: message the broker sends for the node if gets kicked (last will message)
     if (mqttClient.connect(NODE_ID, mqttUser, mqttPass, STATUS_TOPIC, 1, true, "offline")) {
       mqttClient.publish(STATUS_TOPIC, "online", true);
       Serial.printf("MQTT (TLS) connected in %lu ms (handshake + login)\n", millis() - start);
       return true;
     }
-    // state -2 here usually means the TLS handshake failed: wrong CA, wrong port,
-    // clock not set, or broker cert doesn't match MQTT_HOST
     Serial.printf("MQTT failed, state=%d (attempt %u)\n", mqttClient.state(), attempt);
     char tlsError[100];
     if (wifiClient.lastError(tlsError, sizeof(tlsError)) != 0) {
@@ -129,8 +123,7 @@ bool connectMqtt() {
   return false;
 }
 
-// Say we're going to sleep (not "offline"), give the packets time to leave, then hang up cleanly.
-// A clean disconnect means the broker does NOT publish the "offline" LWT.
+// Say we're going to sleep (not "offline")
 void disconnectMqtt() {
   mqttClient.publish(STATUS_TOPIC, "sleeping", true);
   for (int i = 0; i < 10; i++) {
@@ -143,15 +136,28 @@ void disconnectMqtt() {
   Serial.println("MQTT disconnected (status: sleeping)");
 }
 
+// Text for the serial log after a publish
+const char* publishResultText(bool sent) {
+  if (sent) {
+    return "sent";
+  }
+  return "FAILED";
+}
+
 void runCycle(WakeReason reason) {
   Serial.printf("\n--- wake #%lu (%s) ---\n", (unsigned long)wakeCount(), wakeReasonText(reason));
 
   printClock("Clock");
 
-  // First boot (or clock lost): set the time before anything else, because the report
-  // schedule also runs off this clock and it jumps from 1970 to now when NTP sets it
+  // First boot
   if (timeSyncDue()) {
-    Serial.printf("NTP sync needed (%s)\n", clockIsValid() ? "daily resync" : "clock not set");
+    const char* syncReason;
+    if (clockIsValid()) {
+      syncReason = "daily resync";
+    } else {
+      syncReason = "clock not set";
+    }
+    Serial.printf("NTP sync needed (%s)\n", syncReason);
     if (connectWiFi()) {
       syncTime();
     }
@@ -163,12 +169,12 @@ void runCycle(WakeReason reason) {
   AlertEvent alerts[METRIC_COUNT];
   int alertCount = checkThresholds(reading, alerts, METRIC_COUNT);
 
-  // Boot and button always send a reading; timer wakes only when the 5 min report is due
+  // Boot and button always send a reading, timer wakes only when report is due
   bool sendReport = (reason != WakeReason::Timer) || reportDue();
 
   if (!sendReport && alertCount == 0) {
     Serial.println("Nothing to send");
-    shutdownRadio();   // in case Wi-Fi was turned on for the time sync
+    shutdownRadio();
     return;
   }
 
@@ -178,23 +184,27 @@ void runCycle(WakeReason reason) {
     return;
   }
 
-  Serial.printf("Sending: %s%s%d alert(s)\n",
-                sendReport ? "report" : "no report", ", ", alertCount);
+  const char* reportText;
+  if (sendReport) {
+    reportText = "report";
+  } else {
+    reportText = "no report";
+  }
+  Serial.printf("Sending: %s, %d alert(s)\n", reportText, alertCount);
 
   if (!connectWiFi() || !connectMqtt()) {
     Serial.println("Send failed, will retry next wake");
     shutdownRadio();
-    return; // nothing was committed, so alerts/report are retried on the next wake
+    return; // no alert or report required
   }
 
   char message[192];
-
   bool alertsSent = true;
   for (int i = 0; i < alertCount; i++) {
     formatAlertJson(message, sizeof(message), alerts[i]);
     bool ok = mqttClient.publish(ALERT_TOPIC, message);
     alertsSent &= ok;
-    Serial.printf("-> %s %s [%s]\n", ALERT_TOPIC, message, ok ? "sent" : "FAILED");
+    Serial.printf("-> %s %s [%s]\n", ALERT_TOPIC, message, publishResultText(ok));
   }
   if (alertsSent) {
     commitAlerts(alerts, alertCount);
@@ -205,8 +215,7 @@ void runCycle(WakeReason reason) {
   if (sendReport) {
     formatReadingJson(message, sizeof(message), reading, reason);
     bool sent = mqttClient.publish(DATA_TOPIC, message, true);
-    Serial.printf("-> %s %s [%s]\n", DATA_TOPIC, message, sent ? "sent" : "FAILED");
-    // Button presses are just for testing, so they don't move the 5-minute schedule
+    Serial.printf("-> %s %s [%s]\n", DATA_TOPIC, message, publishResultText(sent));
     if (sent && reason != WakeReason::Button) {
       markReported();
     }
@@ -223,7 +232,6 @@ void setup() {
 }
 
 void loop() {
-  // Deep sleeps here; the chip restarts at setup() on the next wake, so this never loops.
   WakeReason reason = sleepUntilNextWake();
   runCycle(reason);
 }
