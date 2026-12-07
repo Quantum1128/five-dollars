@@ -1,0 +1,17 @@
+#Motion sensor and broker temp tracker (both are the same CN, sorry :3)
+user xiao-pir-Msense
+topic write home/xiao-pir/status
+topic write home/xiao-pir/motion
+topic write Motion
+topic write /status
+topic write BrokerTemp
+
+#Monitor; needs to see everything
+user xiao-pir-sense
+topic write /status
+topic read #
+
+#temp and light (Just needs to publish status and measurements)
+user node-01 
+topic write home/xiao-thl/status
+topic write home/xiao-thl/data
